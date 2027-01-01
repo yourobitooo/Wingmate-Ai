@@ -8,6 +8,7 @@ import android.inputmethodservice.InputMethodService
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -19,64 +20,177 @@ class WingMateImeService : InputMethodService() {
     private lateinit var qwertyBox: LinearLayout
     private lateinit var repliesBox: LinearLayout
     private lateinit var repliesList: LinearLayout
+    private lateinit var toneRow: LinearLayout
     private lateinit var statusText: TextView
     private lateinit var abcBtn: Button
+    private lateinit var langBtn: TextView
+    private lateinit var sizeLabel: TextView
+    private lateinit var repliesScroll: ScrollView
+
     private var activeTone = "Witty"
+    private var activeLang = "EN"
+    private var kbScale = 1.0f // 0.80f (Compact) to 1.35f (Tall)
     private var lastText = ""
 
+    private val prefs by lazy { getSharedPreferences("wingmate_prefs", Context.MODE_PRIVATE) }
+
     override fun onCreateInputView(): View {
+        loadPrefs()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#0A0A12"))
             setPadding(dp(6), dp(8), dp(6), dp(10))
         }
 
+        // Top toolbar: Scan & Reply | EN/Hinglish | Size -/+ | ABC
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), 0, dp(4), dp(6))
+            setPadding(dp(2), 0, dp(2), dp(6))
         }
 
         val signBtn = Button(this).apply {
-            text = "✦ Scan & Reply"
+            text = "✦ Scan"
             isAllCaps = false
-            textSize = 12f
+            textSize = 11f
             setTextColor(Color.WHITE)
             background = pillDrawable()
-            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(32)
+            )
             setOnClickListener { scanAndShow() }
         }
+
+        langBtn = TextView(this).apply {
+            text = activeLang
+            textSize = 10f
+            setTextColor(Color.WHITE)
+            background = roundedBg("#1E1E32", 99)
+            setPadding(dp(9), dp(6), dp(9), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(6) }
+            setOnClickListener {
+                activeLang = if (activeLang == "EN") "Hinglish" else "EN"
+                prefs.edit().putString("language", activeLang).apply()
+                text = activeLang
+                if (repliesBox.visibility == View.VISIBLE) renderReplies()
+            }
+        }
+
+        val sizeMinus = miniControl("−") { adjustScale(-0.1f) }
+        sizeLabel = TextView(this).apply {
+            text = "${(kbScale * 100).toInt()}%"
+            textSize = 9f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(dp(3), 0, dp(3), 0)
+        }
+        val sizePlus = miniControl("+") { adjustScale(0.1f) }
+
         abcBtn = Button(this).apply {
             text = "ABC"
             isAllCaps = false
-            textSize = 11f
+            textSize = 10f
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#1E1E32"))
+            background = roundedBg("#1E1E32", 8)
             visibility = View.GONE
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(28)
+            ).apply { marginStart = dp(4) }
             setOnClickListener { showQwerty() }
         }
-        val freeBadge = TextView(this).apply {
-            text = "∞ Free"
-            textSize = 11f
-            setTextColor(Color.parseColor("#34D399"))
-            setPadding(dp(10), 0, dp(4), 0)
-        }
+
         bar.addView(signBtn)
+        bar.addView(langBtn)
         bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        bar.addView(sizeMinus)
+        bar.addView(sizeLabel)
+        bar.addView(sizePlus)
         bar.addView(abcBtn)
-        bar.addView(freeBadge)
         root.addView(bar)
 
+        // QWERTY Container
         qwertyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        buildQwerty(qwertyBox)
+        rebuildQwerty()
         root.addView(qwertyBox)
 
+        // Replies Panel
         repliesBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
         val toneScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val toneRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        toneRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        rebuildToneChips()
+        toneScroll.addView(toneRow)
+        repliesBox.addView(toneScroll)
+
+        statusText = TextView(this).apply {
+            textSize = 10f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(dp(4), dp(5), dp(4), dp(4))
+        }
+        repliesBox.addView(statusText)
+
+        repliesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        repliesScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp((165 * kbScale).toInt()))
+            addView(repliesList)
+        }
+        repliesBox.addView(repliesScroll)
+        root.addView(repliesBox)
+        return root
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        if (!::qwertyBox.isInitialized) return
+        val prevScale = kbScale
+        loadPrefs()
+        langBtn.text = activeLang
+        sizeLabel.text = "${(kbScale * 100).toInt()}%"
+        if (prevScale != kbScale) {
+            rebuildQwerty()
+            repliesScroll.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp((165 * kbScale).toInt())
+            )
+        }
+    }
+
+    private fun loadPrefs() {
+        activeLang = prefs.getString("language", "EN") ?: "EN"
+        kbScale = prefs.getFloat("keyboard_scale", 1.0f).coerceIn(0.8f, 1.35f)
+    }
+
+    private fun adjustScale(delta: Float) {
+        kbScale = (kbScale + delta).coerceIn(0.8f, 1.35f)
+        prefs.edit().putFloat("keyboard_scale", kbScale).apply()
+        sizeLabel.text = "${(kbScale * 100).toInt()}%"
+        rebuildQwerty()
+        repliesScroll.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp((165 * kbScale).toInt())
+        )
+    }
+
+    private fun miniControl(symbol: String, onClick: () -> Unit) = TextView(this).apply {
+        text = symbol
+        textSize = 13f
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        background = roundedBg("#1E1E32", 6)
+        layoutParams = LinearLayout.LayoutParams(dp(24), dp(26))
+        setOnClickListener { onClick() }
+    }
+
+    private fun rebuildToneChips() {
+        toneRow.removeAllViews()
         WingMateEngine.tones.forEach { tone ->
             toneRow.addView(TextView(this).apply {
                 text = tone
@@ -90,34 +204,20 @@ class WingMateImeService : InputMethodService() {
                 ).apply { marginEnd = dp(6) }
                 setOnClickListener {
                     activeTone = tone
+                    rebuildToneChips()
                     renderReplies()
                 }
             })
         }
-        toneScroll.addView(toneRow)
-        repliesBox.addView(toneScroll)
-
-        statusText = TextView(this).apply {
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(dp(4), dp(6), dp(4), dp(4))
-        }
-        repliesBox.addView(statusText)
-
-        repliesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        repliesBox.addView(ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(170))
-            addView(repliesList)
-        })
-        root.addView(repliesBox)
-        return root
     }
 
-    private fun buildQwerty(container: LinearLayout) {
+    private fun rebuildQwerty() {
+        qwertyBox.removeAllViews()
+        val keyHeight = dp((42 * kbScale).toInt())
         listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").forEachIndexed { i, rowStr ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, keyHeight).apply {
                     topMargin = dp(4)
                 }
             }
@@ -126,24 +226,24 @@ class WingMateImeService : InputMethodService() {
             if (i == 2) row.addView(key("↵", 1.3f) {
                 currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
             })
-            container.addView(row)
+            qwertyBox.addView(row)
         }
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(4) }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, keyHeight).apply { topMargin = dp(4) }
         }
         bottom.addView(key("😏", 1.2f) { currentInputConnection?.commitText("😏", 1) })
         bottom.addView(key("space", 4.5f) { currentInputConnection?.commitText(" ", 1) })
         bottom.addView(key("Send", 1.8f) {
             currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
         })
-        container.addView(bottom)
+        qwertyBox.addView(bottom)
     }
 
     private fun key(label: String, weight: Float, onClick: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
-        textSize = 13f
+        textSize = (12f + (kbScale - 0.8f) * 4f)
         setTextColor(Color.WHITE)
         background = roundedBg("#1E1E32", 8)
         setPadding(0, 0, 0, 0)
@@ -154,12 +254,16 @@ class WingMateImeService : InputMethodService() {
     }
 
     private fun scanAndShow() {
-        val screen = if (ChatScannerAccessibilityService.isRunning()) ChatScannerAccessibilityService.scanCurrentScreen() else ""
+        val screen = if (ChatScannerAccessibilityService.isRunning()) {
+            ChatScannerAccessibilityService.scanCurrentScreen()
+        } else {
+            ""
+        }
         lastText = screen.ifBlank { readClipboard() }
         statusText.text = when {
-            screen.isNotBlank() -> "Scanned screen • Tap to insert"
-            lastText.isNotBlank() -> "Read clipboard • Tap to insert"
-            else -> "No text found • Fresh $activeTone replies"
+            screen.isNotBlank() -> "Live scan ($activeLang): \"${screen.take(28)}${if (screen.length > 28) "…" else ""}\""
+            lastText.isNotBlank() -> "Clipboard ($activeLang) • Enable Scanner for live scan"
+            else -> "No text found • Fresh $activeLang $activeTone lines"
         }
         renderReplies()
         qwertyBox.visibility = View.GONE
@@ -169,11 +273,11 @@ class WingMateImeService : InputMethodService() {
 
     private fun renderReplies() {
         repliesList.removeAllViews()
-        WingMateEngine.generateReplies(lastText, activeTone, 2).forEach { opt ->
+        WingMateEngine.generateReplies(lastText, activeTone, 2, activeLang).forEach { opt ->
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = roundedBg("#141423", 12)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setPadding(dp(12), dp(9), dp(12), dp(9))
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(6)
                 }
