@@ -18,16 +18,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.wingmate.ai.ChatScannerAccessibilityService
 import com.wingmate.ai.ReplyOption
 import com.wingmate.ai.WingMateEngine
@@ -41,6 +44,9 @@ private val AccentGradient = Brush.linearGradient(
 @Composable
 fun WingMateApp(vm: WingMateViewModel) {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("wingmate_prefs", Context.MODE_PRIVATE) }
+    var language by remember { mutableStateOf(prefs.getString("language", "EN") ?: "EN") }
+    var kbScale by remember { mutableFloatStateOf(prefs.getFloat("keyboard_scale", 1.0f)) }
 
     Scaffold(
         topBar = {
@@ -48,8 +54,23 @@ fun WingMateApp(vm: WingMateViewModel) {
                 title = {
                     Column {
                         Text("WingMate AI", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("∞ Unlimited Credits", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text("∞ Unlimited • $language", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
+                },
+                actions = {
+                    FilterChip(
+                        selected = language == "Hinglish",
+                        onClick = {
+                            language = if (language == "EN") "Hinglish" else "EN"
+                            prefs.edit().putString("language", language).apply()
+                            vm.replies.clear()
+                            vm.replies.addAll(WingMateEngine.generateReplies(vm.chatInput, vm.selectedTone, vm.intensity, language))
+                            vm.openers.clear()
+                            vm.openers.addAll(WingMateEngine.generateOpeners(vm.openerCategory, vm.openerDetail, vm.selectedTone, language))
+                        },
+                        label = { Text(if (language == "Hinglish") "Hinglish" else "EN", fontSize = 11.sp) },
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0A0A12))
             )
@@ -85,9 +106,20 @@ fun WingMateApp(vm: WingMateViewModel) {
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             when (vm.activeTab) {
-                0 -> ReplyScreen(vm) { text -> copyToClipboard(context, text) }
-                1 -> OpenersScreen(vm) { text -> copyToClipboard(context, text) }
-                2 -> KeyboardSetupScreen()
+                0 -> ReplyScreen(vm, language) { text -> copyToClipboard(context, text) }
+                1 -> OpenersScreen(vm, language) { text -> copyToClipboard(context, text) }
+                2 -> KeyboardSetupScreen(
+                    kbScale = kbScale,
+                    onScaleChange = {
+                        kbScale = it
+                        prefs.edit().putFloat("keyboard_scale", it).apply()
+                    },
+                    language = language,
+                    onLanguageChange = {
+                        language = it
+                        prefs.edit().putString("language", it).apply()
+                    }
+                )
                 3 -> SavedScreen(vm) { text -> copyToClipboard(context, text) }
             }
         }
@@ -95,7 +127,7 @@ fun WingMateApp(vm: WingMateViewModel) {
 }
 
 @Composable
-private fun ReplyScreen(vm: WingMateViewModel, onCopy: (String) -> Unit) {
+private fun ReplyScreen(vm: WingMateViewModel, language: String, onCopy: (String) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
         item {
             OutlinedTextField(
@@ -119,7 +151,9 @@ private fun ReplyScreen(vm: WingMateViewModel, onCopy: (String) -> Unit) {
                             .background(if (selected) AccentGradient else Brush.linearGradient(listOf(Color(0xFF1B1B2D), Color(0xFF1B1B2D))))
                             .clickable {
                                 vm.selectedTone = tone
-                                vm.generateReplies()
+                                vm.replies.clear()
+                                vm.replies.addAll(WingMateEngine.generateReplies(vm.chatInput, tone, vm.intensity, language))
+                                vm.totalGenerated++
                             }
                             .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
@@ -147,11 +181,15 @@ private fun ReplyScreen(vm: WingMateViewModel, onCopy: (String) -> Unit) {
         }
         item {
             Button(
-                onClick = { vm.generateReplies() },
+                onClick = {
+                    vm.replies.clear()
+                    vm.replies.addAll(WingMateEngine.generateReplies(vm.chatInput, vm.selectedTone, vm.intensity, language))
+                    vm.totalGenerated++
+                },
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Generate 3 Replies (0 credits • #${vm.totalGenerated})", fontWeight = FontWeight.Bold)
+                Text("Generate 3 $language Replies (#${vm.totalGenerated})", fontWeight = FontWeight.Bold)
             }
         }
         items(vm.replies) { opt ->
@@ -166,7 +204,7 @@ private fun ReplyScreen(vm: WingMateViewModel, onCopy: (String) -> Unit) {
 }
 
 @Composable
-private fun OpenersScreen(vm: WingMateViewModel, onCopy: (String) -> Unit) {
+private fun OpenersScreen(vm: WingMateViewModel, language: String, onCopy: (String) -> Unit) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -175,7 +213,9 @@ private fun OpenersScreen(vm: WingMateViewModel, onCopy: (String) -> Unit) {
                         selected = vm.openerCategory == cat,
                         onClick = {
                             vm.openerCategory = cat
-                            vm.generateOpeners()
+                            vm.openers.clear()
+                            vm.openers.addAll(WingMateEngine.generateOpeners(cat, vm.openerDetail, vm.selectedTone, language))
+                            vm.totalGenerated++
                         },
                         label = { Text(cat) }
                     )
@@ -191,8 +231,15 @@ private fun OpenersScreen(vm: WingMateViewModel, onCopy: (String) -> Unit) {
             )
         }
         item {
-            Button(onClick = { vm.generateOpeners() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Generate 3 Openers")
+            Button(
+                onClick = {
+                    vm.openers.clear()
+                    vm.openers.addAll(WingMateEngine.generateOpeners(vm.openerCategory, vm.openerDetail, vm.selectedTone, language))
+                    vm.totalGenerated++
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Generate 3 $language Openers")
             }
         }
         items(vm.openers) { opt ->
@@ -207,33 +254,109 @@ private fun OpenersScreen(vm: WingMateViewModel, onCopy: (String) -> Unit) {
 }
 
 @Composable
-private fun KeyboardSetupScreen() {
+private fun KeyboardSetupScreen(
+    kbScale: Float,
+    onScaleChange: (Float) -> Unit,
+    language: String,
+    onLanguageChange: (String) -> Unit
+) {
     val context = LocalContext.current
-    val scannerOn = ChatScannerAccessibilityService.isRunning()
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(vertical = 12.dp)) {
-        Text("Connect WingMate Keyboard", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text("Enable the keyboard and tap ✦ Scan & Reply inside WhatsApp, Instagram, Hinge, or Tinder.", fontSize = 13.sp, color = Color(0xFF94A3B8))
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var scannerOn by remember { mutableStateOf(ChatScannerAccessibilityService.isRunning()) }
 
-        Button(
-            onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("1. Enable WingMate Keyboard")
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scannerOn = ChatScannerAccessibilityService.isRunning()
+            }
         }
-        OutlinedButton(
-            onClick = {
-                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                imm.showInputMethodPicker()
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("2. Select WingMate as Active Keyboard")
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+        item {
+            Text("Keyboard & Permissions", fontSize = 18.sp, fontWeight = FontWeight.Bold)
         }
-        OutlinedButton(
-            onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(if (scannerOn) "3. Chat Scanner Active ✓" else "3. Enable Chat Scanner (Optional)")
+
+        // Screen-Reading Permission Card
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF131320))) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Screen Chat Reading Permission", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            if (scannerOn) "Active ✓" else "Off",
+                            color = if (scannerOn) Color(0xFF34D399) else Color(0xFFFBBF24),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Text(
+                        "Allows WingMate's keyboard button to read only the visible chat bubbles when you tap ✦ Scan. Passwords and OTP fields are always skipped, and nothing leaves your phone.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF94A3B8)
+                    )
+                    Button(
+                        onClick = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (scannerOn) "Manage Screen Reading Permission" else "Allow Screen Chat Reading")
+                    }
+                }
+            }
+        }
+
+        // Keyboard Size Adjustment Card
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF131320))) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Keyboard Size", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("${(kbScale * 100).toInt()}%", color = Color(0xFFFF4D6D), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    Slider(
+                        value = kbScale,
+                        onValueChange = onScaleChange,
+                        valueRange = 0.8f..1.35f,
+                        steps = 10
+                    )
+                    Text("You can also resize live anytime with the − and + buttons right on the keyboard toolbar.", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                }
+            }
+        }
+
+        // Default Language Card
+        item {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF131320))) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Reply Language", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = language == "EN", onClick = { onLanguageChange("EN") }, label = { Text("English") })
+                        FilterChip(selected = language == "Hinglish", onClick = { onLanguageChange("Hinglish") }, label = { Text("Hinglish") })
+                    }
+                }
+            }
+        }
+
+        item {
+            Button(
+                onClick = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("1. Enable WingMate Keyboard")
+            }
+        }
+        item {
+            OutlinedButton(
+                onClick = {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showInputMethodPicker()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("2. Select WingMate as Active Keyboard")
+            }
         }
     }
 }
